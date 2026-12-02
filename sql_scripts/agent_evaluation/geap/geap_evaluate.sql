@@ -58,7 +58,7 @@ OPTIONS (
   runtime_version = 'python-3.11',
   entry_point = 'geap_evaluate_impl',
   packages = ['google-auth==2.40.0', 'requests==2.32.3'],
-  max_batching_rows = 1
+  max_batching_rows = 10
 )
 AS r'''
 # Copyright 2026 Google LLC
@@ -77,6 +77,7 @@ AS r'''
 
 """Evaluation logic for BigQuery GEAP agent evaluation Python UDF."""
 
+import concurrent.futures
 import json
 import random
 import re
@@ -87,6 +88,7 @@ from typing import Any, Callable, Mapping, Optional
 import google.auth
 import google.auth.exceptions
 from google.auth.transport import requests as google_auth_requests
+import pandas as pd
 import requests
 import requests.adapters
 import requests.exceptions
@@ -111,6 +113,9 @@ _INITIAL_BACKOFF_SECONDS = 1.0
 _REQUEST_TIMEOUT_SECONDS = 60.0
 _HTTP_POOL_SIZE = 100
 _MAX_RAW_ERROR_CHARS = 512
+# Matches max_batching_rows = 10 in SQL DDL so rows in a batch run
+# concurrently without queuing behind earlier rows' 60s timeout budget.
+_MAX_BATCH_WORKERS = 10
 
 # HTTP status codes eligible for retry.
 _RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
@@ -819,8 +824,47 @@ def geap_evaluate(
     return _error_result(f"INTERNAL: {e}")
 
 
-# Alias for BigQuery routine mapping.
-geap_evaluate_impl = geap_evaluate
+def _to_optional_str(value: Any) -> Optional[str]:
+  """Converts pandas missing scalars (pd.NA, NaN) to None."""
+  if value is None or pd.isna(value):
+    return None
+  return str(value)
+
+
+def geap_evaluate_impl(df: pd.DataFrame) -> pd.Series:
+  """Vectorized BigQuery Python UDF entry point for batched row evaluation.
+
+  BigQuery passes a DataFrame with `trace`, `managed_metric`, and
+  `prompt_template` columns (up to `max_batching_rows`) and expects a Series
+  of result dicts aligned to `df.index`.
+
+  Args:
+    df: Input DataFrame with `trace`, `managed_metric`, and `prompt_template`.
+
+  Returns:
+    Series of evaluation result dicts aligned to `df.index`.
+  """
+  if df.empty:
+    return pd.Series([], index=df.index, dtype=object)
+
+  rows = [
+      (
+          _to_optional_str(trace),
+          _to_optional_str(metric),
+          _to_optional_str(template),
+      )
+      for trace, metric, template in zip(
+          df["trace"], df["managed_metric"], df["prompt_template"]
+      )
+  ]
+  if len(rows) == 1:
+    return pd.Series([geap_evaluate(*rows[0])], index=df.index, dtype=object)
+
+  with concurrent.futures.ThreadPoolExecutor(
+      max_workers=min(len(rows), _MAX_BATCH_WORKERS)
+  ) as executor:
+    results = list(executor.map(lambda args: geap_evaluate(*args), rows))
+  return pd.Series(results, index=df.index, dtype=object)
 ''';
 
 CREATE OR REPLACE FUNCTION `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate`(

@@ -86,7 +86,7 @@ OPTIONS (
   runtime_version = 'python-3.11',
   entry_point = 'geap_evaluate_impl',
   packages = ['google-auth==2.40.0', 'requests==2.32.3'],
-  max_batching_rows = 1
+  max_batching_rows = 10
 )
 AS r'''
 __UDF_CODE__

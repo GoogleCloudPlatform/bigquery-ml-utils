@@ -17,6 +17,7 @@
 import importlib.metadata
 import importlib.util
 import json
+import math
 import os
 import pathlib
 import re
@@ -29,6 +30,11 @@ import types
 from typing import Any, Callable, Optional
 import unittest
 from unittest import mock
+
+try:
+  import pandas as pd
+except ImportError:
+  pd = None  # type: ignore[assignment]
 
 
 class FakeResponse:
@@ -114,7 +120,7 @@ def _build_fake_modules() -> dict[str, Any]:
   fake_requests.Session = FakeSession
   fake_requests.post = lambda *args, **kwargs: FakeResponse()
 
-  return {
+  modules: dict[str, Any] = {
       "google": fake_google,
       "google.auth": fake_auth,
       "google.auth.exceptions": fake_auth_exceptions,
@@ -124,6 +130,65 @@ def _build_fake_modules() -> dict[str, Any]:
       "requests.exceptions": fake_req_exceptions,
       "requests.adapters": fake_adapters,
   }
+  if pd is None:
+    na_sentinel = object()
+
+    class _FakeIndex(list):
+
+      def equals(self, other):
+        return list(self) == list(other)
+
+    class _FakeLoc:
+
+      def __init__(self, data, index):
+        self._by_key = dict(zip(index, data))
+
+      def __getitem__(self, key):
+        return self._by_key[key]
+
+    class _FakeSeries:
+
+      def __init__(self, data=(), index=None, dtype=None):
+        del dtype
+        self._values = list(data)
+        self.index = _FakeIndex(
+            index if index is not None else range(len(self._values))
+        )
+        self.empty = not self._values
+        self.loc = _FakeLoc(self._values, self.index)
+
+      def __iter__(self):
+        return iter(self._values)
+
+      def __len__(self):
+        return len(self._values)
+
+    class _FakeDataFrame:
+
+      def __init__(self, data=None, index=None, columns=None):
+        if data is None:
+          self._cols = {col: [] for col in (columns or [])}
+          n_rows = 0
+        else:
+          self._cols = {k: list(v) for k, v in data.items()}
+          n_rows = len(next(iter(self._cols.values()), []))
+        self.index = _FakeIndex(index if index is not None else range(n_rows))
+        self.empty = n_rows == 0
+
+      def __getitem__(self, key):
+        return self._cols[key]
+
+    fake_pandas: Any = types.ModuleType("pandas")
+    fake_pandas.DataFrame = _FakeDataFrame
+    fake_pandas.Series = _FakeSeries
+    fake_pandas.NA = na_sentinel
+    fake_pandas.isna = (
+        lambda v: v is None
+        or v is na_sentinel
+        or (isinstance(v, float) and math.isnan(v))
+    )
+    modules["pandas"] = fake_pandas
+  return modules
 
 
 def _find_geap_dir() -> pathlib.Path:
@@ -1696,6 +1761,106 @@ class AgentEvaluationGeapTest(unittest.TestCase):
       self.assertEqual(result["rubric_verdicts"], [])
       self.assertEqual(result["status"], "INTERNAL: unexpected runtime failure")
 
+  def test_geap_evaluate_impl_empty_dataframe(self):
+    pd_mod = pd if pd is not None else sys.modules["pandas"]
+    df = pd_mod.DataFrame(columns=["trace", "managed_metric", "prompt_template"])
+    result = self.udf.geap_evaluate_impl(df)
+    self.assertIsInstance(result, pd_mod.Series)
+    self.assertTrue(result.empty)
+    self.assertTrue(result.index.equals(df.index))
+
+  def test_geap_evaluate_impl_single_row_converts_pd_na_to_none(self):
+    pd_mod = pd if pd is not None else sys.modules["pandas"]
+    single_turn = _load_fixture("single_turn_trace.json")
+    df = pd_mod.DataFrame(
+        {
+            "trace": [json.dumps(single_turn)],
+            "managed_metric": ["final_response_quality_v2"],
+            "prompt_template": pd_mod.Series(
+                [pd_mod.NA], index=[42], dtype="string"
+            ),
+        },
+        index=[42],
+    )
+    ok_resp = FakeResponse(
+        200,
+        {"metricResults": [{"score": 0.85, "explanation": "Good"}]},
+    )
+    with mock.patch.object(
+        self.udf, "get_credentials", return_value=("tok", None)
+    ):
+      with mock.patch.object(
+          self.udf, "execute_http_request", return_value=ok_resp
+      ):
+        result = self.udf.geap_evaluate_impl(df)
+
+    self.assertEqual(list(result.index), [42])
+    self.assertEqual(result.loc[42]["score"], 0.85)
+    self.assertIsNone(result.loc[42]["status"])
+
+  def test_geap_evaluate_impl_multi_row_concurrent_and_error_isolation(self):
+    pd_mod = pd if pd is not None else sys.modules["pandas"]
+    single_turn = _load_fixture("single_turn_trace.json")
+    df = pd_mod.DataFrame(
+        {
+            "trace": [
+                json.dumps(single_turn),
+                pd_mod.NA,
+                json.dumps(single_turn),
+                json.dumps(single_turn),
+            ],
+            "managed_metric": [
+                "final_response_quality_v2",
+                "final_response_quality_v2",
+                "safety_v3",
+                "hallucination_v2",
+            ],
+            "prompt_template": pd_mod.Series(
+                [pd_mod.NA, None, float("nan"), pd_mod.NA],
+                index=[10, 20, 30, 40],
+                dtype=object,
+            ),
+        },
+        index=[10, 20, 30, 40],
+    )
+
+    barrier = threading.Barrier(3, timeout=5)
+
+    def fake_execute(unused_url, payload, unused_token):
+      barrier.wait()
+      metric_name = payload["metrics"][0]["predefined_metric_spec"][
+          "metric_spec_name"
+      ]
+      if metric_name == "safety_v3":
+        return FakeResponse(400, {"error": {"message": "bad metric"}})
+      return FakeResponse(
+          200,
+          {"metricResults": [{"score": 1.0, "explanation": metric_name}]},
+      )
+
+    with mock.patch.object(
+        self.udf, "get_credentials", return_value=("tok", None)
+    ):
+      with mock.patch.object(
+          self.udf, "execute_http_request", side_effect=fake_execute
+      ):
+        result = self.udf.geap_evaluate_impl(df)
+
+    self.assertEqual(list(result.index), [10, 20, 30, 40])
+    self.assertEqual(result.loc[10]["score"], 1.0)
+    self.assertEqual(result.loc[10]["explanation"], "final_response_quality_v2")
+    self.assertIsNone(result.loc[10]["status"])
+
+    self.assertIsNone(result.loc[20]["score"])
+    self.assertIn("trace cannot be None", result.loc[20]["status"])
+
+    self.assertIsNone(result.loc[30]["score"])
+    self.assertIn("bad metric", result.loc[30]["status"])
+
+    self.assertEqual(result.loc[40]["score"], 1.0)
+    self.assertEqual(result.loc[40]["explanation"], "hallucination_v2")
+    self.assertIsNone(result.loc[40]["status"])
+
   def test_geap_evaluate_sql_matches_generator_output(self):
     geap_dir = _find_geap_dir()
     sql_path = geap_dir / "geap_evaluate.sql"
@@ -1754,6 +1919,7 @@ class AgentEvaluationGeapTest(unittest.TestCase):
   def test_geap_evaluate_sql_placeholders_and_signature_contract(self):
     geap_dir = _find_geap_dir()
     sql_text = (geap_dir / "geap_evaluate.sql").read_text(encoding="utf-8")
+    self.assertIn("max_batching_rows = 10", sql_text)
     expected_placeholders = {
         "YOUR_PROJECT_ID",
         "YOUR_DATASET_ID",
@@ -2394,7 +2560,9 @@ exit 0
 
     install_sh = (geap_dir / "install.sh").read_text(encoding="utf-8")
     install_cols_match = re.search(r"for col in ([^;]+); do", install_sh)
-    self.assertIsNotNone(install_cols_match, "Missing column loop in install.sh")
+    self.assertIsNotNone(
+        install_cols_match, "Missing column loop in install.sh"
+    )
     install_cols = set(install_cols_match.group(1).split())
     for body in tvf_bodies:
       raw_events_match = re.search(
