@@ -1763,7 +1763,9 @@ class AgentEvaluationGeapTest(unittest.TestCase):
 
   def test_geap_evaluate_impl_empty_dataframe(self):
     pd_mod = pd if pd is not None else sys.modules["pandas"]
-    df = pd_mod.DataFrame(columns=["trace", "managed_metric", "prompt_template"])
+    df = pd_mod.DataFrame(
+        columns=["trace", "managed_metric", "prompt_template", "precheck_error"]
+    )
     result = self.udf.geap_evaluate_impl(df)
     self.assertIsInstance(result, pd_mod.Series)
     self.assertTrue(result.empty)
@@ -1777,6 +1779,9 @@ class AgentEvaluationGeapTest(unittest.TestCase):
             "trace": [json.dumps(single_turn)],
             "managed_metric": ["final_response_quality_v2"],
             "prompt_template": pd_mod.Series(
+                [pd_mod.NA], index=[42], dtype="string"
+            ),
+            "precheck_error": pd_mod.Series(
                 [pd_mod.NA], index=[42], dtype="string"
             ),
         },
@@ -1816,6 +1821,11 @@ class AgentEvaluationGeapTest(unittest.TestCase):
                 "hallucination_v2",
             ],
             "prompt_template": pd_mod.Series(
+                [pd_mod.NA, None, float("nan"), pd_mod.NA],
+                index=[10, 20, 30, 40],
+                dtype=object,
+            ),
+            "precheck_error": pd_mod.Series(
                 [pd_mod.NA, None, float("nan"), pd_mod.NA],
                 index=[10, 20, 30, 40],
                 dtype=object,
@@ -1860,6 +1870,167 @@ class AgentEvaluationGeapTest(unittest.TestCase):
     self.assertEqual(result.loc[40]["score"], 1.0)
     self.assertEqual(result.loc[40]["explanation"], "hallucination_v2")
     self.assertIsNone(result.loc[40]["status"])
+
+  def test_geap_evaluate_precheck_error_short_circuits_without_network(self):
+    generator_module = _load_generator_module()
+    non_empty_errors = [
+        "INVALID_ARGUMENT: trace must be a non-null JSON object.",
+        (
+            "INVALID_ARGUMENT: Trace size exceeds limit of"
+            f" {generator_module.MAX_TRACE_BYTES} bytes (5 MiB limit minus"
+            " 64 KiB headroom for other arguments)."
+        ),
+    ]
+    for precheck_error in non_empty_errors:
+      with self.subTest(precheck_error=precheck_error):
+        with mock.patch.object(
+            self.udf, "get_credentials", autospec=True
+        ) as mock_creds, mock.patch.object(
+            self.udf, "execute_http_request", autospec=True
+        ) as mock_http:
+          # SQL precheck errors take precedence over metric validation and
+          # network/auth, matching the SQL wrapper contract.
+          result = self.udf.geap_evaluate(
+              trace_str=None,
+              managed_metric="unsupported_metric",
+              prompt_template=None,
+              precheck_error=precheck_error,
+          )
+        mock_creds.assert_not_called()
+        mock_http.assert_not_called()
+        self.assertIsNone(result["score"])
+        self.assertIsNone(result["explanation"])
+        self.assertEqual(result["rubric_verdicts"], [])
+        self.assertEqual(result["status"], precheck_error)
+
+    for empty_precheck in (None, ""):
+      with self.subTest(precheck_error=empty_precheck):
+        with mock.patch.object(
+            self.udf, "get_credentials", autospec=True
+        ) as mock_creds, mock.patch.object(
+            self.udf, "execute_http_request", autospec=True
+        ) as mock_http:
+          result = self.udf.geap_evaluate(
+              trace_str=None,
+              managed_metric="unsupported_metric",
+              prompt_template=None,
+              precheck_error=empty_precheck,
+          )
+        mock_creds.assert_not_called()
+        mock_http.assert_not_called()
+        self.assertIsNone(result["score"])
+        self.assertIsNone(result["explanation"])
+        self.assertEqual(result["rubric_verdicts"], [])
+        self.assertIn(
+            "INVALID_ARGUMENT: Managed metric unsupported_metric is not"
+            " supported.",
+            result["status"],
+        )
+
+  def test_geap_evaluate_impl_mixed_batch_with_precheck_errors(self):
+    pd_mod = pd if pd is not None else sys.modules["pandas"]
+    generator_module = _load_generator_module()
+    single_turn = _load_fixture("single_turn_trace.json")
+    not_object_err = "INVALID_ARGUMENT: trace must be a non-null JSON object."
+    too_large_err = (
+        "INVALID_ARGUMENT: Trace size exceeds limit of"
+        f" {generator_module.MAX_TRACE_BYTES} bytes (5 MiB limit minus 64 KiB"
+        " headroom for other arguments)."
+    )
+    df = pd_mod.DataFrame(
+        {
+            "trace": [json.dumps(single_turn), None, None],
+            "managed_metric": [
+                "final_response_quality_v2",
+                "final_response_quality_v2",
+                "final_response_quality_v2",
+            ],
+            "prompt_template": [None, None, None],
+            "precheck_error": pd_mod.Series(
+                [pd_mod.NA, not_object_err, too_large_err],
+                index=[1, 2, 3],
+                dtype=object,
+            ),
+        },
+        index=[1, 2, 3],
+    )
+    ok_resp = FakeResponse(
+        200,
+        {"metricResults": [{"score": 0.9, "explanation": "Solid"}]},
+    )
+    with mock.patch.object(
+        self.udf, "get_credentials", autospec=True, return_value=("tok", None)
+    ), mock.patch.object(
+        self.udf, "execute_http_request", autospec=True, return_value=ok_resp
+    ) as mock_http:
+      result = self.udf.geap_evaluate_impl(df)
+
+    self.assertEqual(mock_http.call_count, 1)
+    self.assertEqual(list(result.index), [1, 2, 3])
+    self.assertEqual(result.loc[1]["score"], 0.9)
+    self.assertIsNone(result.loc[1]["status"])
+    self.assertIsNone(result.loc[2]["score"])
+    self.assertEqual(result.loc[2]["status"], not_object_err)
+    self.assertIsNone(result.loc[3]["score"])
+    self.assertEqual(result.loc[3]["status"], too_large_err)
+
+  def test_geap_evaluate_sql_wrapper_avoids_conditional_struct_around_udf(self):
+    geap_dir = _find_geap_dir()
+    sql_text = (geap_dir / "geap_evaluate.sql").read_text(encoding="utf-8")
+    generator_module = _load_generator_module()
+
+    impl_sig_match = re.search(
+        r"CREATE OR REPLACE"
+        r" FUNCTION\s+`YOUR_PROJECT_ID\.YOUR_DATASET_ID\.geap_evaluate_impl`\("
+        r"(?P<params>[^)]*)\)",
+        sql_text,
+        flags=re.DOTALL,
+    )
+    self.assertIsNotNone(impl_sig_match, "Missing geap_evaluate_impl signature")
+    self.assertRegex(
+        impl_sig_match.group("params"),
+        r"\bprecheck_error\s+STRING\b",
+    )
+
+    wrapper_match = re.search(
+        r"CREATE OR REPLACE"
+        r" FUNCTION\s+`YOUR_PROJECT_ID\.YOUR_DATASET_ID\.geap_evaluate`\("
+        r".*?AS\s*\(\((?P<body>.*)\)\);",
+        sql_text,
+        flags=re.DOTALL,
+    )
+    self.assertIsNotNone(wrapper_match, "Missing geap_evaluate SQL wrapper")
+    # Strip SQL line comments before inspecting executable SQL structure.
+    sql_body = re.sub(r"--[^\n]*", "", wrapper_match.group("body"))
+
+    # Wrapping geap_evaluate_impl in IF(..., STRUCT(...), impl(...)) causes
+    # BigQuery to re-invoke the Python UDF once per output leaf field and
+    # defeats max_batching_rows batching.
+    self.assertNotRegex(sql_body, r"\bSTRUCT\s*\(")
+    self.assertIn(
+        "'INVALID_ARGUMENT: trace must be a non-null JSON object.'",
+        sql_body,
+    )
+    self.assertIn(
+        "'INVALID_ARGUMENT: Trace size exceeds limit of"
+        f" {generator_module.MAX_TRACE_BYTES} bytes (5 MiB limit minus 64 KiB"
+        " headroom for other arguments).'",
+        sql_body,
+    )
+    outer_select_match = re.search(
+        r"AS\s+trace_str\s*\)\s*\)\s*(?P<outer>SELECT\b.*)$",
+        sql_body,
+        flags=re.DOTALL,
+    )
+    self.assertIsNotNone(outer_select_match, "Missing outer SELECT after CTE")
+    outer_select = outer_select_match.group("outer")
+    self.assertNotRegex(outer_select, r"\bSELECT\s+IF\s*\(")
+    self.assertRegex(
+        outer_select,
+        r"^SELECT\s+`YOUR_PROJECT_ID\.YOUR_DATASET_ID\.geap_evaluate_impl`\("
+        r"\s*IF\(\s*error_status\s+IS\s+NULL\s*,\s*trace_str\s*,\s*NULL\s*\)"
+        r"\s*,\s*managed_metric\s*,\s*prompt_template\s*,\s*error_status\s*\)",
+    )
 
   def test_geap_evaluate_sql_matches_generator_output(self):
     geap_dir = _find_geap_dir()

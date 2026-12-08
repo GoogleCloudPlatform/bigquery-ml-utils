@@ -20,7 +20,7 @@
 --   geap/geap_evaluate_udf.py
 --
 -- GEAP BigQuery Agent Evaluation Routines:
---   1. `geap_evaluate_impl(trace STRING, managed_metric STRING, prompt_template STRING)`
+--   1. `geap_evaluate_impl(trace STRING, managed_metric STRING, prompt_template STRING, precheck_error STRING)`
 --      Internal Python UDF that evaluates a conversation trace against a
 --      GEAP managed or custom metric using the connection service account.
 --      Uses STRING because BigQuery Python UDFs do not support native JSON parameters.
@@ -37,7 +37,8 @@
 CREATE OR REPLACE FUNCTION `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate_impl`(
   trace STRING,
   managed_metric STRING,
-  prompt_template STRING
+  prompt_template STRING,
+  precheck_error STRING
 )
 RETURNS STRUCT<
   score FLOAT64,
@@ -757,6 +758,7 @@ def geap_evaluate(
     trace_str: Optional[str],
     managed_metric: Optional[str] = None,
     prompt_template: Optional[str] = None,
+    precheck_error: Optional[str] = None,
 ) -> dict[str, Any]:
   """BigQuery Python UDF entry point.
 
@@ -770,6 +772,8 @@ def geap_evaluate(
     trace_str: Serialized JSON conversation trace containing turns and events.
     managed_metric: Optional name of a supported GEAP managed metric.
     prompt_template: Optional custom prompt template containing placeholders.
+    precheck_error: Optional SQL precheck error status to return immediately
+      without validating inputs or making network requests.
 
   Returns:
     A dictionary matching the BigQuery evaluation struct:
@@ -778,6 +782,9 @@ def geap_evaluate(
       - rubric_verdicts: List of individual rubric evaluation dictionaries.
       - status: Non-None error status string if validation or execution failed.
   """
+  if precheck_error:
+    return _error_result(precheck_error)
+
   try:
     trace_dict = validate_inputs(trace_str, managed_metric, prompt_template)
   except ValueError as e:
@@ -834,12 +841,13 @@ def _to_optional_str(value: Any) -> Optional[str]:
 def geap_evaluate_impl(df: pd.DataFrame) -> pd.Series:
   """Vectorized BigQuery Python UDF entry point for batched row evaluation.
 
-  BigQuery passes a DataFrame with `trace`, `managed_metric`, and
-  `prompt_template` columns (up to `max_batching_rows`) and expects a Series
-  of result dicts aligned to `df.index`.
+  BigQuery passes a DataFrame with `trace`, `managed_metric`,
+  `prompt_template`, and `precheck_error` columns (up to `max_batching_rows`)
+  and expects a Series of result dicts aligned to `df.index`.
 
   Args:
-    df: Input DataFrame with `trace`, `managed_metric`, and `prompt_template`.
+    df: Input DataFrame with `trace`, `managed_metric`, `prompt_template`, and
+      `precheck_error`.
 
   Returns:
     Series of evaluation result dicts aligned to `df.index`.
@@ -852,9 +860,13 @@ def geap_evaluate_impl(df: pd.DataFrame) -> pd.Series:
           _to_optional_str(trace),
           _to_optional_str(metric),
           _to_optional_str(template),
+          _to_optional_str(precheck_error),
       )
-      for trace, metric, template in zip(
-          df["trace"], df["managed_metric"], df["prompt_template"]
+      for trace, metric, template, precheck_error in zip(
+          df["trace"],
+          df["managed_metric"],
+          df["prompt_template"],
+          df["precheck_error"],
       )
   ]
   if len(rows) == 1:
@@ -886,6 +898,10 @@ RETURNS STRUCT<
   status STRING
 >
 AS ((
+  -- Pass SQL precheck errors via the precheck_error argument rather than
+  -- wrapping geap_evaluate_impl in IF(..., STRUCT(...), ...): wrapping a
+  -- STRUCT-returning Python UDF in SQL IF() causes BigQuery to re-invoke the
+  -- Python UDF once per output leaf field and defeats batching.
   WITH eval_input AS (
     SELECT
       trace_str,
@@ -904,26 +920,11 @@ AS ((
       ) AS trace_str
     )
   )
-  SELECT IF(
-    error_status IS NOT NULL,
-    STRUCT(
-      CAST(NULL AS FLOAT64) AS score,
-      CAST(NULL AS STRING) AS explanation,
-      ARRAY<STRUCT<
-        rubric_id STRING,
-        rubric_content STRING,
-        type STRING,
-        importance STRING,
-        verdict BOOL,
-        reasoning STRING
-      >>[] AS rubric_verdicts,
-      error_status AS status
-    ),
-    `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate_impl`(
-      trace_str,
-      managed_metric,
-      prompt_template
-    )
+  SELECT `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate_impl`(
+    IF(error_status IS NULL, trace_str, NULL),
+    managed_metric,
+    prompt_template,
+    error_status
   )
   FROM eval_input
 ));

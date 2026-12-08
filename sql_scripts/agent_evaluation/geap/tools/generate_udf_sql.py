@@ -48,7 +48,7 @@ _SQL_TEMPLATE = """-- Copyright 2026 Google LLC
 --   geap/geap_evaluate_udf.py
 --
 -- GEAP BigQuery Agent Evaluation Routines:
---   1. `geap_evaluate_impl(trace STRING, managed_metric STRING, prompt_template STRING)`
+--   1. `geap_evaluate_impl(trace STRING, managed_metric STRING, prompt_template STRING, precheck_error STRING)`
 --      Internal Python UDF that evaluates a conversation trace against a
 --      GEAP managed or custom metric using the connection service account.
 --      Uses STRING because BigQuery Python UDFs do not support native JSON parameters.
@@ -65,7 +65,8 @@ _SQL_TEMPLATE = """-- Copyright 2026 Google LLC
 CREATE OR REPLACE FUNCTION `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate_impl`(
   trace STRING,
   managed_metric STRING,
-  prompt_template STRING
+  prompt_template STRING,
+  precheck_error STRING
 )
 RETURNS STRUCT<
   score FLOAT64,
@@ -111,6 +112,10 @@ RETURNS STRUCT<
   status STRING
 >
 AS ((
+  -- Pass SQL precheck errors via the precheck_error argument rather than
+  -- wrapping geap_evaluate_impl in IF(..., STRUCT(...), ...): wrapping a
+  -- STRUCT-returning Python UDF in SQL IF() causes BigQuery to re-invoke the
+  -- Python UDF once per output leaf field and defeats batching.
   WITH eval_input AS (
     SELECT
       trace_str,
@@ -129,26 +134,11 @@ AS ((
       ) AS trace_str
     )
   )
-  SELECT IF(
-    error_status IS NOT NULL,
-    STRUCT(
-      CAST(NULL AS FLOAT64) AS score,
-      CAST(NULL AS STRING) AS explanation,
-      ARRAY<STRUCT<
-        rubric_id STRING,
-        rubric_content STRING,
-        type STRING,
-        importance STRING,
-        verdict BOOL,
-        reasoning STRING
-      >>[] AS rubric_verdicts,
-      error_status AS status
-    ),
-    `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate_impl`(
-      trace_str,
-      managed_metric,
-      prompt_template
-    )
+  SELECT `YOUR_PROJECT_ID.YOUR_DATASET_ID.geap_evaluate_impl`(
+    IF(error_status IS NULL, trace_str, NULL),
+    managed_metric,
+    prompt_template,
+    error_status
   )
   FROM eval_input
 ));
@@ -180,9 +170,9 @@ def generate_sql(udf_content: str) -> str:
         f"Python UDF code size ({content_bytes_len} bytes) exceeds the"
         f" BigQuery inline limit of {MAX_UDF_BODY_BYTES} bytes."
     )
-  return _SQL_TEMPLATE.replace("__UDF_CODE__", trimmed_content).replace(
+  return _SQL_TEMPLATE.replace(
       "__MAX_TRACE_BYTES__", str(MAX_TRACE_BYTES)
-  )
+  ).replace("__UDF_CODE__", trimmed_content)
 
 
 def main() -> None:

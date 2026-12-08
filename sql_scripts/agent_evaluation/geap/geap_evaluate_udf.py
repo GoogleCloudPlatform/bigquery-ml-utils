@@ -694,6 +694,7 @@ def geap_evaluate(
     trace_str: Optional[str],
     managed_metric: Optional[str] = None,
     prompt_template: Optional[str] = None,
+    precheck_error: Optional[str] = None,
 ) -> dict[str, Any]:
   """BigQuery Python UDF entry point.
 
@@ -707,6 +708,8 @@ def geap_evaluate(
     trace_str: Serialized JSON conversation trace containing turns and events.
     managed_metric: Optional name of a supported GEAP managed metric.
     prompt_template: Optional custom prompt template containing placeholders.
+    precheck_error: Optional SQL precheck error status to return immediately
+      without validating inputs or making network requests.
 
   Returns:
     A dictionary matching the BigQuery evaluation struct:
@@ -715,6 +718,9 @@ def geap_evaluate(
       - rubric_verdicts: List of individual rubric evaluation dictionaries.
       - status: Non-None error status string if validation or execution failed.
   """
+  if precheck_error:
+    return _error_result(precheck_error)
+
   try:
     trace_dict = validate_inputs(trace_str, managed_metric, prompt_template)
   except ValueError as e:
@@ -771,12 +777,13 @@ def _to_optional_str(value: Any) -> Optional[str]:
 def geap_evaluate_impl(df: pd.DataFrame) -> pd.Series:
   """Vectorized BigQuery Python UDF entry point for batched row evaluation.
 
-  BigQuery passes a DataFrame with `trace`, `managed_metric`, and
-  `prompt_template` columns (up to `max_batching_rows`) and expects a Series
-  of result dicts aligned to `df.index`.
+  BigQuery passes a DataFrame with `trace`, `managed_metric`,
+  `prompt_template`, and `precheck_error` columns (up to `max_batching_rows`)
+  and expects a Series of result dicts aligned to `df.index`.
 
   Args:
-    df: Input DataFrame with `trace`, `managed_metric`, and `prompt_template`.
+    df: Input DataFrame with `trace`, `managed_metric`, `prompt_template`, and
+      `precheck_error`.
 
   Returns:
     Series of evaluation result dicts aligned to `df.index`.
@@ -789,9 +796,13 @@ def geap_evaluate_impl(df: pd.DataFrame) -> pd.Series:
           _to_optional_str(trace),
           _to_optional_str(metric),
           _to_optional_str(template),
+          _to_optional_str(precheck_error),
       )
-      for trace, metric, template in zip(
-          df["trace"], df["managed_metric"], df["prompt_template"]
+      for trace, metric, template, precheck_error in zip(
+          df["trace"],
+          df["managed_metric"],
+          df["prompt_template"],
+          df["precheck_error"],
       )
   ]
   if len(rows) == 1:
