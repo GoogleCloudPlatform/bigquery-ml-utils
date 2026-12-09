@@ -242,6 +242,101 @@ def _extract_udf_python_bodies(sql_text: str) -> list[str]:
   return bodies
 
 
+_MAX_BQ_ROUTINE_BODY_BYTES = 32768
+# Worst-case BigQuery FQN: 30-char project + '.' + 1024-char dataset + '.' +
+# 1024-char table = 2080 bytes.
+_MAX_EVENTS_TABLE_NAME_BYTES = 2080
+
+
+def _extract_eval_trace_tvf_bodies(
+    sql_text: str, project_id: str, dataset_id: str
+) -> list[tuple[str, str]]:
+  """Extracts (name, body) pairs for compacted eval trace table functions."""
+  return re.findall(
+      r"CREATE OR REPLACE TABLE FUNCTION"
+      rf" `{re.escape(project_id)}\.{re.escape(dataset_id)}"
+      r"\.(eval_sessions|eval_turns)`\(\n"
+      r"start_ts TIMESTAMP\n"
+      r"\)\n"
+      r"AS \(\n"
+      r"(.*?)\n"
+      r"\);",
+      sql_text,
+      flags=re.DOTALL,
+  )
+
+
+def _validate_sed_compaction_safe_sql(sql_text: str) -> None:
+  """Validates SQL satisfies the invariants required by install.sh sed compaction.
+
+  install.sh strips full-line '--' comments, leading indentation, and blank
+  lines line-by-line with sed before deploying eval_traces.sql. That transform
+  is behavior-preserving only if no string or identifier literal spans lines,
+  no triple-quoted literals or block comments appear outside quotes, and no
+  inline '--' or '#' comments appear outside quotes.
+
+  Args:
+    sql_text: SQL file text to validate.
+
+  Raises:
+    ValueError: If any line violates the sed-compaction safety invariants.
+  """
+  if "\r" in sql_text:
+    raise ValueError(
+        "CR/CRLF line endings are not safe for POSIX sed compaction."
+    )
+  for line_no, line in enumerate(sql_text.split("\n"), start=1):
+    if line.lstrip(" \t").startswith("--"):
+      continue
+    quote: Optional[str] = None
+    i = 0
+    n = len(line)
+    while i < n:
+      ch = line[i]
+      if quote is not None:
+        if ch == "\\":
+          if i + 1 >= n:
+            raise ValueError(
+                f"Line {line_no}: trailing backslash inside {quote} literal."
+            )
+          i += 2
+          continue
+        if ch == quote:
+          quote = None
+        i += 1
+        continue
+
+      if line.startswith("'''", i) or line.startswith('"""', i):
+        raise ValueError(
+            f"Line {line_no}: triple-quoted string literal is not safe for"
+            " line-based sed compaction."
+        )
+      if line.startswith("/*", i) or line.startswith("*/", i):
+        raise ValueError(
+            f"Line {line_no}: block comment delimiter is not safe for"
+            " line-based sed compaction."
+        )
+      if line.startswith("--", i):
+        raise ValueError(
+            f"Line {line_no}: inline '--' comment is not stripped by"
+            " install.sh sed compaction."
+        )
+      if ch == "#":
+        raise ValueError(
+            f"Line {line_no}: '#' comment is not stripped by install.sh sed"
+            " compaction."
+        )
+      if ch in ("'", '"', "`"):
+        quote = ch
+      i += 1
+
+    if quote is not None:
+      raise ValueError(
+          f"Line {line_no}: unclosed {quote} literal spans lines and is not"
+          " safe for line-based sed compaction."
+      )
+
+
 def _load_fixture(filename: str) -> dict[str, Any]:
   """Loads a JSON test fixture from testdata/geap.
 
@@ -2403,6 +2498,7 @@ class AgentEvaluationGeapTest(unittest.TestCase):
       tmp_path: pathlib.Path,
       cli_log_file: Optional[pathlib.Path] = None,
       captured_sql_file: Optional[pathlib.Path] = None,
+      captured_query_dir: Optional[pathlib.Path] = None,
   ) -> dict[str, str]:
     """Creates hermetic fake gcloud and bq CLIs in tmp_path and returns env.
 
@@ -2412,6 +2508,7 @@ class AgentEvaluationGeapTest(unittest.TestCase):
     """
     log_target = str(cli_log_file) if cli_log_file else "/dev/null"
     sql_target = str(captured_sql_file) if captured_sql_file else "/dev/null"
+    query_dir_target = str(captured_query_dir) if captured_query_dir else ""
 
     fake_gcloud = tmp_path / "gcloud"
     fake_gcloud.write_text(
@@ -2489,7 +2586,15 @@ if [[ " $* " == *" query "* ]]; then
     echo "INVALID_ARGUMENT: Managed metric smoke_test_metric is not supported."
     exit 0
   fi
-  cat >> "{sql_target}"
+  if [[ -n "{query_dir_target}" ]]; then
+    idx=0
+    while [[ -e "{query_dir_target}/${{idx}}.sql" ]]; do
+      idx=$((idx + 1))
+    done
+    tee "{query_dir_target}/${{idx}}.sql" >> "{sql_target}"
+  else
+    cat >> "{sql_target}"
+  fi
   exit 0
 fi
 exit 0
@@ -2787,11 +2892,14 @@ exit 0
     with tempfile.TemporaryDirectory() as tmp_dir:
       tmp_path = pathlib.Path(tmp_dir)
       captured_sql_file = tmp_path / "captured_query.sql"
+      captured_query_dir = tmp_path / "captured_queries"
+      captured_query_dir.mkdir()
       cli_log_file = tmp_path / "cli_calls.log"
       env = self._make_fake_cli_env(
           tmp_path,
           cli_log_file=cli_log_file,
           captured_sql_file=captured_sql_file,
+          captured_query_dir=captured_query_dir,
       )
       env["FAKE_CONTENT_COL_NAME"] = "CONTENT"
       proc = self._run_install(
@@ -2829,6 +2937,46 @@ exit 0
           rendered_sql,
       )
       self.assertNotIn("YOUR_EVENTS_TABLE", rendered_sql)
+
+      # Step [3b/5] pipes sed-compacted eval_traces.sql as the second bq query.
+      self.assertEqual(
+          sorted(p.name for p in captured_query_dir.iterdir()),
+          ["0.sql", "1.sql"],
+      )
+      trace_sql = (captured_query_dir / "1.sql").read_text(encoding="utf-8")
+      self.assertTrue(
+          trace_sql.startswith("CREATE OR REPLACE TABLE FUNCTION "),
+          "Expected sed compaction to strip header comments and blank lines",
+      )
+      trace_lines = trace_sql.splitlines()
+      self.assertTrue(trace_lines)
+      for line in trace_lines:
+        self.assertNotEqual(line, "", "Blank line left in deployed trace SQL")
+        self.assertFalse(
+            line[0].isspace(),
+            f"Leading whitespace left in deployed trace SQL: {line!r}",
+        )
+        self.assertFalse(
+            line.startswith("--"),
+            f"Comment line left in deployed trace SQL: {line!r}",
+        )
+      tvf_matches = _extract_eval_trace_tvf_bodies(
+          trace_sql, "customer-gcp-proj", "custom_dataset"
+      )
+      self.assertEqual(
+          [name for name, _ in tvf_matches],
+          ["eval_sessions", "eval_turns"],
+      )
+      for name, body in tvf_matches:
+        with self.subTest(tvf=name):
+          self.assertTrue(body.strip(), f"Deployed {name} body is empty")
+          self.assertIn("`events-proj-123.bqaa_logs.agent-events`", body)
+          body_bytes = len(body.encode("utf-8"))
+          self.assertLessEqual(
+              body_bytes,
+              _MAX_BQ_ROUTINE_BODY_BYTES,
+              f"Deployed {name} body ({body_bytes} B) exceeds 32 KiB limit",
+          )
 
   def test_geap_install_sh_supports_events_table_env_var(self):
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2943,6 +3091,109 @@ exit 0
           col.strip() for col in raw_events_match.group(1).split(",")
       }
       self.assertEqual(install_cols, raw_events_cols)
+
+  def test_eval_traces_sql_sed_compaction_fits_routine_limit(self):
+    worst_case_project_id = "p" * 30
+    worst_case_dataset_id = "d" * 1024
+    worst_case_events_table = f"{'e' * 30}.{'d' * 1024}.{'t' * 1024}"
+    self.assertEqual(
+        len(worst_case_events_table.encode("utf-8")),
+        _MAX_EVENTS_TABLE_NAME_BYTES,
+    )
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      tmp_path = pathlib.Path(tmp_dir)
+      captured_query_dir = tmp_path / "captured_queries"
+      captured_query_dir.mkdir()
+      env = self._make_fake_cli_env(
+          tmp_path, captured_query_dir=captured_query_dir
+      )
+      env["FAKE_CONTENT_COL_NAME"] = "CONTENT"
+      proc = self._run_install(
+          env,
+          worst_case_project_id,
+          worst_case_dataset_id,
+          "conn",
+          worst_case_events_table,
+      )
+      self.assertEqual(proc.returncode, 0, proc.stderr)
+      self.assertEqual(
+          sorted(p.name for p in captured_query_dir.iterdir()),
+          ["0.sql", "1.sql"],
+      )
+      trace_sql = (captured_query_dir / "1.sql").read_text(encoding="utf-8")
+
+    tvf_matches = _extract_eval_trace_tvf_bodies(
+        trace_sql, worst_case_project_id, worst_case_dataset_id
+    )
+    self.assertEqual(
+        [name for name, _ in tvf_matches],
+        ["eval_sessions", "eval_turns"],
+    )
+    for name, body in tvf_matches:
+      with self.subTest(tvf=name):
+        self.assertTrue(body.strip(), f"Deployed {name} body is empty")
+        self.assertIn(f"`{worst_case_events_table}`", body)
+        self.assertNotIn("YOUR_EVENTS_TABLE", body)
+        self.assertNotIn("YOUR_PROJECT_ID", body)
+        self.assertNotIn("YOUR_DATASET_ID", body)
+        body_bytes = len(body.encode("utf-8"))
+        self.assertLessEqual(
+            body_bytes,
+            _MAX_BQ_ROUTINE_BODY_BYTES,
+            f"{name} worst-case body ({body_bytes} B) exceeds"
+            f" {_MAX_BQ_ROUTINE_BODY_BYTES} B BigQuery routine limit",
+        )
+
+  def test_eval_traces_sql_sed_safety_invariants(self):
+    sql_text = (_find_geap_dir() / "traces" / "eval_traces.sql").read_text(
+        encoding="utf-8"
+    )
+    _validate_sed_compaction_safe_sql(sql_text)
+
+    valid_cases = [
+        ("full_line_comment", "-- comment with 'quote' /* # '''\nSELECT 1"),
+        ("indented_comment", "    -- indented comment\n  SELECT 1"),
+        ("quoted_dashes", "SELECT '-- not a comment'"),
+        ("quoted_hash", 'SELECT "# not a comment"'),
+        ("quoted_block", "SELECT '/* not a block comment */'"),
+        ("raw_escaped_quote", r"SELECT r'escaped\'quote'"),
+        ("raw_escaped_backslash", r"SELECT r'ends_backslash\\'"),
+        ("empty_literals", "SELECT '', \"\", `col--name`"),
+    ]
+    for case_name, sample_sql in valid_cases:
+      with self.subTest(valid=case_name):
+        _validate_sed_compaction_safe_sql(sample_sql)
+
+    invalid_cases = [
+        ("triple_single_quote", "SELECT '''\n  -- keep\n'''", "triple-quoted"),
+        (
+            "triple_double_quote",
+            'SELECT r"""\n  indented\n"""',
+            "triple-quoted",
+        ),
+        ("inline_triple_quote", "SELECT '''inline'''", "triple-quoted"),
+        ("multiline_block_comment", "SELECT /* multi\nline */ 1", "block"),
+        ("inline_block_comment", "SELECT /* inline */ 1", "block"),
+        ("stray_block_comment_close", "SELECT 1 */", "block"),
+        ("unclosed_single_quote", "SELECT 'line1\nline2'", "unclosed '"),
+        ("unclosed_double_quote", 'SELECT "line1\nline2"', 'unclosed "'),
+        ("unclosed_backtick", "SELECT `id1\nid2`", "unclosed `"),
+        ("escaped_quote_unclosed", "SELECT 'escaped\\'\nnext'", "unclosed '"),
+        ("trailing_backslash", "SELECT 'dangling\\", "trailing backslash"),
+        ("inline_dash_comment", "SELECT 1 -- inline comment", "inline '--'"),
+        (
+            "inline_dash_after_escaped_backslash",
+            r"SELECT r'ok\\' -- inline",
+            "inline '--'",
+        ),
+        ("full_line_hash_comment", "  # hash comment\nSELECT 1", "'#'"),
+        ("inline_hash_comment", "SELECT 1 # hash comment", "'#'"),
+        ("crlf_line_endings", "SELECT 1\r\nSELECT 2", "CR/CRLF"),
+    ]
+    for case_name, bad_sql, expected_pattern in invalid_cases:
+      with self.subTest(invalid=case_name):
+        with self.assertRaisesRegex(ValueError, expected_pattern):
+          _validate_sed_compaction_safe_sql(bad_sql)
 
   def test_generate_trace_sql_verifies_released_adk_and_renders_ddl(self):
     gen_trace_mod = _load_module_from_path(

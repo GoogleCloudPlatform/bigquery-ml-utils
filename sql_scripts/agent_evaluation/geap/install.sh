@@ -293,7 +293,13 @@ sed \
 
 if [[ -n "${EVENTS_TABLE}" ]]; then
   echo "[3b/5] Deploying eval_sessions and eval_turns from traces/eval_traces.sql..."
+  # Strip full-line comments, leading indentation, and blank lines at deploy
+  # time so each TVF body fits under BigQuery's 32 KiB routine-body limit while
+  # keeping traces/eval_traces.sql readable in source control.
   sed \
+    -e '/^[[:space:]]*--/d' \
+    -e 's/^[[:space:]]*//' \
+    -e '/^$/d' \
     -e "s/YOUR_PROJECT_ID/${PROJECT_ID}/g" \
     -e "s/YOUR_DATASET_ID/${DATASET_ID}/g" \
     -e "s/YOUR_EVENTS_TABLE/${EVENTS_TABLE}/g" \
