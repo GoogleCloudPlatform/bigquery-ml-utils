@@ -1096,6 +1096,7 @@ class AgentEvaluationGeapTest(unittest.TestCase):
     self.assertGreaterEqual(slept[0], 15.0)
 
   def test_evaluate_with_retries_aborts_on_wait_budget_exceeded(self):
+    retry_after = str(int(self.udf._MAX_CUMULATIVE_WAIT_SECONDS) + 5)
     resp, http_code, error, attempts, _, slept = self._run_retry_test([
         self.udf.requests.Response(
             status_code=429,
@@ -1105,7 +1106,7 @@ class AgentEvaluationGeapTest(unittest.TestCase):
                     "message": "rate limit exceeded",
                 }
             },
-            headers={"Retry-After": "65"},
+            headers={"Retry-After": retry_after},
         )
     ])
     self.assertEqual(attempts, 1)
@@ -1117,13 +1118,15 @@ class AgentEvaluationGeapTest(unittest.TestCase):
   def test_evaluate_with_retries_aborts_on_elapsed_wall_clock_timeout_without_sleeping(
       self,
   ):
-    fake_time = 0.0
+    fake_time = 1000.0
     slept_durations = []
+    attempts = 0
 
     def fake_send():
-      nonlocal fake_time
-      # Simulate a request that consumes the full 60s timeout budget.
-      fake_time += 60.0
+      nonlocal fake_time, attempts
+      attempts += 1
+      # Simulate a request that consumes the full per-request timeout.
+      fake_time += self.udf._REQUEST_TIMEOUT_SECONDS
       raise self.udf.requests.exceptions.Timeout("Read timed out")
 
     def fake_sleep(duration):
@@ -1135,8 +1138,10 @@ class AgentEvaluationGeapTest(unittest.TestCase):
         send_fn=fake_send,
         sleep_fn=fake_sleep,
         clock_fn=lambda: fake_time,
+        random_fn=lambda a, b: 0.0,
     )
     self.assertIsNone(resp)
+    self.assertEqual(attempts, 1)
     self.assertEqual(http_code, 408)
     self.assertEqual(error, "DEADLINE_EXCEEDED: Read timed out")
     self.assertEqual(slept_durations, [])
@@ -1144,13 +1149,13 @@ class AgentEvaluationGeapTest(unittest.TestCase):
   def test_evaluate_with_retries_aborts_when_sleep_would_exceed_wall_clock_budget(
       self,
   ):
-    fake_time = 0.0
+    fake_time = 1000.0
     slept_durations = []
 
     def fake_send():
       nonlocal fake_time
-      # Request took 59s, leaving only 1s in the 60s wall-clock budget.
-      fake_time += 59.0
+      # Leave only 1s in the wall-clock retry budget.
+      fake_time += self.udf._MAX_CUMULATIVE_WAIT_SECONDS - 1.0
       return self.udf.requests.Response(
           status_code=503,
           json_data={"error": {"message": "Service Unavailable"}},
@@ -1161,18 +1166,163 @@ class AgentEvaluationGeapTest(unittest.TestCase):
       fake_time += duration
       slept_durations.append(duration)
 
-    # Initial backoff is 1.0s + jitter 1.0s = 2.0s wait, which exceeds 1s
-    # remaining.
+    # Initial backoff is 1.0s + jitter 0.0s = 1.0s, hitting exact budget
+    # boundary (elapsed + wait == _MAX_CUMULATIVE_WAIT_SECONDS).
     resp, http_code, error = self.udf.evaluate_with_retries(
         send_fn=fake_send,
         sleep_fn=fake_sleep,
         clock_fn=lambda: fake_time,
-        random_fn=lambda a, b: b,
+        random_fn=lambda a, b: 0.0,
     )
     self.assertIsNone(resp)
     self.assertEqual(http_code, 503)
     self.assertEqual(error, "UNAVAILABLE: Service Unavailable")
     self.assertEqual(slept_durations, [])
+
+  def test_timeout_and_retry_budget_constants(self):
+    # Connect timeout fails stalled handshakes quickly so they can retry within
+    # the cumulative retry budget.
+    self.assertGreater(self.udf._CONNECT_TIMEOUT_SECONDS, 0.0)
+    self.assertLess(
+        self.udf._CONNECT_TIMEOUT_SECONDS,
+        self.udf._MAX_CUMULATIVE_WAIT_SECONDS,
+    )
+    # Read timeout exceeds GEAP's 180s server deadline and the retry budget so
+    # slow server timeouts abort without client-side retry.
+    self.assertGreater(self.udf._REQUEST_TIMEOUT_SECONDS, 180.0)
+    self.assertGreater(
+        self.udf._REQUEST_TIMEOUT_SECONDS,
+        self.udf._MAX_CUMULATIVE_WAIT_SECONDS,
+    )
+
+  def test_evaluate_with_retries_aborts_slow_server_504_without_retry(self):
+    fake_time = 1000.0
+    attempts = 0
+    slept = []
+
+    def fake_send():
+      nonlocal fake_time, attempts
+      attempts += 1
+      # Server-side 175s timeout exceeds the 150s retry budget.
+      fake_time += 175.0
+      return self.udf.requests.Response(
+          status_code=504,
+          json_data={
+              "error": {
+                  "status": "DEADLINE_EXCEEDED",
+                  "message": "Gateway timeout",
+              }
+          },
+      )
+
+    def fake_sleep(seconds):
+      nonlocal fake_time
+      fake_time += seconds
+      slept.append(seconds)
+
+    resp, http_code, error = self.udf.evaluate_with_retries(
+        send_fn=fake_send,
+        sleep_fn=fake_sleep,
+        clock_fn=lambda: fake_time,
+        random_fn=lambda a, b: 0.0,
+    )
+    self.assertIsNone(resp)
+    self.assertEqual(attempts, 1)
+    self.assertEqual(http_code, 504)
+    self.assertEqual(error, "DEADLINE_EXCEEDED: Gateway timeout")
+    self.assertEqual(slept, [])
+
+  def test_evaluate_with_retries_aborts_when_retry_after_equals_budget(self):
+    budget = self.udf._MAX_CUMULATIVE_WAIT_SECONDS
+    resp, http_code, error, attempts, _, slept = self._run_retry_test([
+        self.udf.requests.Response(
+            status_code=429,
+            json_data={
+                "error": {
+                    "status": "RESOURCE_EXHAUSTED",
+                    "message": "rate limit exceeded",
+                }
+            },
+            headers={"Retry-After": str(int(budget))},
+        ),
+        self.udf.requests.Response(
+            status_code=200,
+            json_data={"metricResults": [{"score": 1.0}]},
+        ),
+    ])
+    self.assertIsNone(resp)
+    self.assertEqual(attempts, 1)
+    self.assertEqual(http_code, 429)
+    self.assertEqual(error, "RESOURCE_EXHAUSTED: rate limit exceeded")
+    self.assertEqual(slept, [])
+
+  def test_evaluate_with_retries_retries_when_retry_after_below_budget(self):
+    budget = self.udf._MAX_CUMULATIVE_WAIT_SECONDS
+    retry_after_seconds = int(budget) - 1
+    resp, http_code, error, attempts, _, slept = self._run_retry_test([
+        self.udf.requests.Response(
+            status_code=429,
+            json_data={
+                "error": {
+                    "status": "RESOURCE_EXHAUSTED",
+                    "message": "rate limit exceeded",
+                }
+            },
+            headers={"Retry-After": str(retry_after_seconds)},
+        ),
+        self.udf.requests.Response(
+            status_code=200,
+            json_data={"metricResults": [{"score": 1.0}]},
+        ),
+    ])
+    self.assertIsNotNone(resp)
+    self.assertEqual(attempts, 2)
+    self.assertEqual(http_code, 200)
+    self.assertIsNone(error)
+    self.assertEqual(slept, [float(retry_after_seconds)])
+
+  def test_evaluate_with_retries_slow_500_recovers_within_expanded_budget(self):
+    # Exercises the expanded (60s, 150s) retry budget: a 100s transient 500
+    # retries (100 + 1 < 150) and succeeds on a slow 160s multi-turn attempt.
+    fake_time = 1000.0
+    attempts = 0
+    slept = []
+
+    def fake_send():
+      nonlocal fake_time, attempts
+      attempts += 1
+      if attempts == 1:
+        fake_time += 100.0
+        return self.udf.requests.Response(
+            status_code=500,
+            json_data={
+                "error": {"status": "INTERNAL", "message": "transient error"}
+            },
+        )
+      # Second attempt completes within the 185s per-request timeout even though
+      # total elapsed time exceeds the 150s retry start budget.
+      fake_time += 160.0
+      return self.udf.requests.Response(
+          status_code=200,
+          json_data={"metricResults": [{"score": 0.9}]},
+      )
+
+    def fake_sleep(seconds):
+      nonlocal fake_time
+      fake_time += seconds
+      slept.append(seconds)
+
+    resp, http_code, error = self.udf.evaluate_with_retries(
+        send_fn=fake_send,
+        sleep_fn=fake_sleep,
+        clock_fn=lambda: fake_time,
+        random_fn=lambda a, b: 0.0,
+    )
+    self.assertIsNotNone(resp)
+    self.assertEqual(attempts, 2)
+    self.assertEqual(http_code, 200)
+    self.assertIsNone(error)
+    self.assertEqual(slept, [1.0])
 
   def test_geap_evaluate_validation_failure_returns_invalid_argument_status(
       self,
@@ -1469,18 +1619,63 @@ class AgentEvaluationGeapTest(unittest.TestCase):
         timeout=30.0,
     )
 
+  def test_execute_http_request_uses_default_request_timeout(self):
+    fake_resp = self.udf.requests.Response(
+        status_code=200, json_data={"ok": True}
+    )
+    mock_session = mock.create_autospec(FakeSession, instance=True)
+    mock_session.post.return_value = fake_resp
+    resp = self.udf.execute_http_request(
+        url="https://test.endpoint/eval",
+        payload={"key": "val"},
+        token="test-token",
+        session=mock_session,
+    )
+    self.assertEqual(resp.status_code, 200)
+    mock_session.post.assert_called_once_with(
+        "https://test.endpoint/eval",
+        headers={
+            "Authorization": "Bearer test-token",
+            "Content-Type": "application/json",
+        },
+        json={"key": "val"},
+        timeout=(10.0, 185.0),
+    )
+
   def test_execute_http_request_raises_timeout_on_timeout(self):
     mock_session = mock.MagicMock()
     mock_session.post.side_effect = self.udf.requests.exceptions.Timeout(
         "timed out"
     )
-    with self.assertRaises(self.udf.requests.exceptions.Timeout):
+    with self.assertRaises(self.udf.requests.exceptions.Timeout) as ctx:
       self.udf.execute_http_request(
           url="https://test.endpoint/eval",
           payload={},
           token="test-token",
           session=mock_session,
       )
+    self.assertEqual(
+        str(ctx.exception),
+        "Request timed out (connect=10.0s, read=185.0s): timed out",
+    )
+
+  def test_execute_http_request_raises_timeout_with_scalar_timeout(self):
+    mock_session = mock.MagicMock()
+    mock_session.post.side_effect = self.udf.requests.exceptions.Timeout(
+        "timed out"
+    )
+    with self.assertRaises(self.udf.requests.exceptions.Timeout) as ctx:
+      self.udf.execute_http_request(
+          url="https://test.endpoint/eval",
+          payload={},
+          token="test-token",
+          timeout=30.0,
+          session=mock_session,
+      )
+    self.assertEqual(
+        str(ctx.exception),
+        "Request timed out after 30.0 seconds: timed out",
+    )
 
   def test_execute_http_request_raises_request_exception_on_failure(self):
     mock_session = mock.MagicMock()

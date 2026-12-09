@@ -20,7 +20,7 @@ import random
 import re
 import threading
 import time
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Union
 
 import google.auth
 import google.auth.exceptions
@@ -45,13 +45,24 @@ _CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
 # Retry budget limits.
 _MAX_RETRY_ATTEMPTS = 5
-_MAX_CUMULATIVE_WAIT_SECONDS = 60.0
+# Gates whether a new retry attempt may start (elapsed + backoff < 150s):
+# retryable errors arriving within the budget retry with a full per-request
+# timeout (worst-case ~335s per row), while slow timeouts near GEAP's 180s
+# server deadline (such as 175s server 504s and 185s client timeouts) abort
+# without client-side retry.
+_MAX_CUMULATIVE_WAIT_SECONDS = 150.0
 _INITIAL_BACKOFF_SECONDS = 1.0
-_REQUEST_TIMEOUT_SECONDS = 60.0
+# Fail stalled TCP/TLS handshakes quickly so they retry within the 150s budget
+# instead of waiting for the full 185s read timeout.
+_CONNECT_TIMEOUT_SECONDS = 10.0
+# Read timeout aligned with GEAP's 180s evaluateInstances server deadline plus
+# transport headroom so slow multi-turn and rubric-heavy evaluations do not time
+# out prematurely.
+_REQUEST_TIMEOUT_SECONDS = 185.0
 _HTTP_POOL_SIZE = 100
 _MAX_RAW_ERROR_CHARS = 512
 # Matches max_batching_rows = 10 in SQL DDL so rows in a batch run
-# concurrently without queuing behind earlier rows' 60s timeout budget.
+# concurrently without queuing behind earlier rows' 185s request timeout.
 _MAX_BATCH_WORKERS = 10
 
 # HTTP status codes eligible for retry.
@@ -506,7 +517,10 @@ def execute_http_request(
     url: str,
     payload: Mapping[str, Any],
     token: str,
-    timeout: float = _REQUEST_TIMEOUT_SECONDS,
+    timeout: Union[float, tuple[float, float]] = (
+        _CONNECT_TIMEOUT_SECONDS,
+        _REQUEST_TIMEOUT_SECONDS,
+    ),
     session: Optional[requests.Session] = None,
 ) -> Any:
   """Executes an HTTP POST request to the GEAP endpoint.
@@ -515,7 +529,8 @@ def execute_http_request(
     url: Full target URL for the GEAP evaluateInstances endpoint.
     payload: JSON-serializable request payload dictionary.
     token: Bearer authorization token.
-    timeout: Request timeout duration in seconds.
+    timeout: Request timeout in seconds as a scalar float or a ``(connect,
+      read)`` tuple.
     session: Optional requests.Session instance for connection pooling.
 
   Returns:
@@ -540,9 +555,13 @@ def execute_http_request(
     )
     return response
   except requests.exceptions.Timeout as e:
-    raise requests.exceptions.Timeout(
-        f"Request timed out after {timeout} seconds: {e}"
-    ) from e
+    if isinstance(timeout, tuple) and len(timeout) == 2:
+      timeout_msg = (
+          f"Request timed out (connect={timeout[0]}s, read={timeout[1]}s): {e}"
+      )
+    else:
+      timeout_msg = f"Request timed out after {timeout} seconds: {e}"
+    raise requests.exceptions.Timeout(timeout_msg) from e
 
 
 def _extract_response_error(response: Any, default_status: int) -> str:

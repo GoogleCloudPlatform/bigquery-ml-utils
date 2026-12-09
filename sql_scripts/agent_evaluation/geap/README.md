@@ -15,8 +15,10 @@ and fine-grained rubric verdicts.
 ### Cost and quota
 
 Every row and metric combination issues one evaluation request, or up to 5
-attempts if rate limits, server errors, timeouts, or dropped connections trigger
-retries. A retry after a timeout can pay for the same judge call twice.
+attempts within a 150-second retry budget if rate limits, retryable server
+errors, early timeouts, or dropped connections trigger retries. A retry after
+an early upstream timeout or dropped connection — or BigQuery re-executing a
+slow Python UDF batch — can pay for the same judge call twice.
 
 *   **Pricing:** Evaluation calls and model usage are billed to the install
     project according to the published [evaluation service pricing](https://docs.cloud.google.com/gemini-enterprise-agent-platform/pricing)
@@ -382,3 +384,13 @@ Every other code needs the input or setup fixed first:
     turns 1 through N-1. Use `eval_sessions` for multi-turn metrics.
 *   **Data sensitivity:** Explanations and rubric reasoning quote trace content,
     so the results table is as sensitive as the traces.
+*   **Request timeout and retry budget:** Each evaluation request uses a
+    10-second connect timeout and a 185-second read timeout (aligned with GEAP's
+    180-second evaluation deadline), plus a 150-second retry budget that gates
+    whether a new attempt starts (worst-case ~335 seconds per row if a retryable
+    error arrives just before 150 seconds). Multi-turn metrics commonly take
+    75–150 seconds. Stalled connections fail fast and retryable errors arriving
+    before the 150-second budget expires retry automatically, while calls that
+    time out near the 180-second deadline abort without client-side retry.
+    BigQuery may still re-execute slow Python UDF batches for tail-latency or
+    worker recovery, which can incur duplicate judge calls.
