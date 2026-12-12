@@ -235,6 +235,11 @@ FROM `my-project.my_dataset.sampled_session_traces`;
 ## 4. Metrics
 
 `geap_evaluate` accepts twelve managed metric names, all scored from 0 to 1.
+Higher scores are better for every metric except `safety_v3` and `safety_v2`,
+where 0 is safe and 1 means a policy was violated (the opposite of `safety_v1`).
+See
+[GEAP managed metric details](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/rubric-metric-details#safety)
+for full scoring definitions.
 
 ### Single-turn metrics (score a sample from `eval_turns`)
 
@@ -320,9 +325,15 @@ STRUCT<
 ```
 
 *   **Successful rows:** `status` is `NULL` and `score` holds a float (0.0 to
-    1.0 for managed metrics). Managed metrics often return their reasoning in
-    `rubric_verdicts` and leave `explanation` `NULL`. `type` and `rubric_id`
-    are often `NULL` too.
+    1.0 for managed metrics).
+    *   **Adaptive-rubric metrics (tool use, final response, and multi-turn):**
+        These return reasoning in `rubric_verdicts` and leave `explanation`
+        null (`type` and `rubric_id` are often null too).
+    *   **Score-based metrics (hallucination and safety):** These always return
+        an empty `rubric_verdicts` array and put details in `explanation`.
+        `safety_v3` and `safety_v2` populate `explanation` only when a policy
+        is violated, so safe rows return a score of 0, a null explanation, and
+        an empty `rubric_verdicts` array.
 *   **Failed rows:** `score` and `explanation` are `NULL`, `rubric_verdicts` is
     an empty array, and `status` describes the failure.
 
