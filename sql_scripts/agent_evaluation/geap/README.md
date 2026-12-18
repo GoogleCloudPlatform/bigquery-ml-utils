@@ -57,7 +57,7 @@ slow Python UDF batch — can pay for the same judge call twice.
 | **1. Install** | Run `install.sh`, then grant IAM | Once per dataset | Deploys routines and the connection |
 | **2. Check traces** | Run `traces/trace_readiness_check.sql` | First run, and after a plugin upgrade | Read-only check; calls no judge |
 | **3. Sample traces** | Materialize staging table | Every scoring run | Prevents excess slot and API costs |
-| **4. Score traces** | Call `geap_evaluate` | Every scoring run | One call per metric; writes to results table |
+| **4. Score traces** | Call `geap_evaluate` | Every scoring run | One row per trace and metric; writes to results table |
 
 ### Step 1: Install routines
 
@@ -211,23 +211,23 @@ LIMIT 50;
 
 ### Step 4: Score traces
 
-Score the sampled traces and store results in a table:
+Score the sampled traces and store one row per trace and metric:
 
 ```sql
 CREATE OR REPLACE TABLE `my-project.my_dataset.evaluation_results` AS
 SELECT
-  session_id,
+  t.session_id,
+  metric,
   `my-project.my_dataset.geap_evaluate`(
-    trace_json,
-    'multi_turn_task_success_v1',
+    t.trace_json,
+    metric,
     NULL
-  ) AS task_success,
-  `my-project.my_dataset.geap_evaluate`(
-    trace_json,
-    'multi_turn_trajectory_quality_v1',
-    NULL
-  ) AS trajectory_quality
-FROM `my-project.my_dataset.sampled_session_traces`;
+  ) AS result
+FROM `my-project.my_dataset.sampled_session_traces` AS t
+CROSS JOIN UNNEST([
+  'multi_turn_task_success_v1',
+  'multi_turn_trajectory_quality_v1'
+]) AS metric;
 ```
 
 ---
@@ -348,14 +348,14 @@ Python UDF results, so rescore only those rows and replace them:
 
 ```sql
 UPDATE `my-project.my_dataset.evaluation_results` AS r
-SET task_success = `my-project.my_dataset.geap_evaluate`(
-  s.trace_json, 'multi_turn_task_success_v1', NULL)
+SET result = `my-project.my_dataset.geap_evaluate`(
+  s.trace_json, r.metric, NULL)
 FROM `my-project.my_dataset.sampled_session_traces` AS s
 WHERE r.session_id = s.session_id
-  AND (STARTS_WITH(r.task_success.status, 'RESOURCE_EXHAUSTED:')
-    OR STARTS_WITH(r.task_success.status, 'UNAVAILABLE:')
-    OR STARTS_WITH(r.task_success.status, 'DEADLINE_EXCEEDED:')
-    OR STARTS_WITH(r.task_success.status, 'INTERNAL:'));
+  AND (STARTS_WITH(r.result.status, 'RESOURCE_EXHAUSTED:')
+    OR STARTS_WITH(r.result.status, 'UNAVAILABLE:')
+    OR STARTS_WITH(r.result.status, 'DEADLINE_EXCEEDED:')
+    OR STARTS_WITH(r.result.status, 'INTERNAL:'));
 ```
 
 Every other code needs the input or setup fixed first:
