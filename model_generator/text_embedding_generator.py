@@ -203,7 +203,7 @@ class TextEmbeddingModelGenerator:
     model = tf.keras.Model(text_input, outputs)
     return model
 
-  def _construct_model_signature(self, model) -> []:
+  def _construct_model_signature(self, model):
     """Constructs model signature in order to override output tensor name.
 
     Args:

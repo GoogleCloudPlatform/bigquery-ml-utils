@@ -447,6 +447,62 @@ class PredictorTest(absltest.TestCase):
           self.enter_context(tempfile.TemporaryDirectory())
       )
 
+  def test_sparse_feature_key_equals_dimension(self):
+    model_path = str(
+        importlib_resources.files('bigquery_ml_utils').joinpath(
+            'tests/data/inference/xgboost_predictor/sparse_feature_model'
+        )
+    )
+    test_predictor = xgboost_predictor.Predictor.from_path(model_path)
+    with self.assertRaisesRegex(ValueError, 'larger than or equal'):
+      test_predictor.predict([{'f1': 'b', 'f2': [(4, 1.0)], 'f3': 3}])
+
+  def test_array_feature_rejects_non_array_inputs(self):
+    one_hot_path = str(
+        importlib_resources.files('bigquery_ml_utils').joinpath(
+            'tests/data/inference/xgboost_predictor/boosted_tree_regressor_model'
+        )
+    )
+    one_hot_predictor = xgboost_predictor.Predictor.from_path(one_hot_path)
+    for bad_value in ('ab', b'ab', 3):
+      with self.assertRaisesRegex(ValueError, 'not an array'):
+        one_hot_predictor.predict([{'f1': 'b', 'f2': bad_value, 'f3': 3}])
+
+    target_path = str(
+        importlib_resources.files('bigquery_ml_utils').joinpath(
+            'tests/data/inference/xgboost_predictor/target_encode_model'
+        )
+    )
+    target_predictor = xgboost_predictor.Predictor.from_path(target_path)
+    for bad_value in ('ab', b'ab', 3):
+      with self.assertRaisesRegex(ValueError, 'not an array'):
+        target_predictor.predict([{'f1': 'b', 'f2': bad_value, 'f3': 'c'}])
+
+  def test_missing_array_asset_dicts(self):
+    for encode_type, expected_dict in (
+        ('array_struct', '_array_struct_dimension_dict'),
+        ('array_numerical', '_array_numerical_length_dict'),
+    ):
+      metadata = {
+          'model_type': 'boosted_tree_regressor',
+          'label_col': 'label',
+          'feature_names': ['f1'],
+          'features': {'f1': {'encode_type': encode_type}},
+      }
+      test_predictor = xgboost_predictor.Predictor(
+          model=mock.MagicMock(),
+          model_metadata=metadata,
+          categorical_one_hot_vocab={},
+          categorical_target_vocab={},
+          categorical_label_vocab={},
+          array_one_hot_vocab={},
+          array_target_vocab={},
+          array_struct_dimension_dict={},
+          array_numerical_length_dict={},
+      )
+      with self.assertRaisesRegex(ValueError, f'missing in {expected_dict}'):
+        test_predictor.predict([{'f1': []}])
+
 
 if __name__ == '__main__':
   absltest.main()

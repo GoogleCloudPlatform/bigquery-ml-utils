@@ -142,16 +142,12 @@ class Predictor(object):
           raise ValueError('feature_index %d missing in _array_target_vocab' %
                            feature_index)
       elif feature_metadata['encode_type'] == 'array_struct':
-        if (self._array_struct_dimension_dict and
-            feature_index not in self._array_struct_dimension_dict):
+        if feature_index not in self._array_struct_dimension_dict:
           raise ValueError(
               'feature_index %d missing in _array_struct_dimension_dict' %
               feature_index)
       elif feature_metadata['encode_type'] == 'array_numerical':
-        if (
-            self._array_numerical_length_dict
-            and feature_index not in self._array_numerical_length_dict
-        ):
+        if feature_index not in self._array_numerical_length_dict:
           raise ValueError(
               'feature_index %d missing in _array_numerical_length_dict'
               % feature_index
@@ -217,18 +213,28 @@ class Predictor(object):
         elif feature_index in self._array_one_hot_vocab:
           vocab = self._array_one_hot_vocab[feature_index]
           one_hot_list = [None] * len(vocab)
+          if isinstance(col, (str, bytes)):
+            raise ValueError(
+                'The feature %s in row %d is not an array'
+                % (feature_name, row_index)
+            )
           try:
             for item in col:
               item_value = str(item)
               if item_value in vocab:
                 one_hot_list[vocab.index(item_value)] = 1.0
             encoded_row.extend(one_hot_list)
-          except ValueError:
+          except (ValueError, TypeError):
             raise ValueError('The feature %s in row %d is not an array' %
                              (feature_name, row_index))
         elif feature_index in self._array_target_vocab:
           vocab = self._array_target_vocab[feature_index]
           target_list = [0.0] * len(list(vocab.values())[0])
+          if isinstance(col, (str, bytes)):
+            raise ValueError(
+                'The feature %s in row %d is not an array'
+                % (feature_name, row_index)
+            )
           try:
             for item in col:
               item_value = str(item)
@@ -242,7 +248,7 @@ class Predictor(object):
             if len(target_list) > 1:
               target_list = [None if x == 0.0 else x for x in target_list]
             encoded_row.extend(target_list)
-          except ValueError:
+          except (ValueError, TypeError):
             raise ValueError('The feature %s in row %d is not an array' %
                              (feature_name, row_index))
         elif (self._array_struct_dimension_dict and
@@ -255,10 +261,12 @@ class Predictor(object):
             if key < 0:
               raise ValueError('The key of the sparse feature %s in row %d is '
                                'smaller than 0.' % (feature_name, row_index))
-            if key > dimension:
-              raise ValueError('The key of the sparse feature %s in row %d is '
-                               'larger than the sparse feature dimension %d.' %
-                               (feature_name, row_index, dimension))
+            if key >= dimension:
+              raise ValueError(
+                  'The key of the sparse feature %s in row %d is '
+                  'larger than or equal to the sparse feature '
+                  'dimension %d.' % (feature_name, row_index, dimension)
+              )
             array_struct_dense_vector[item[0]] = item[1]
           encoded_row.extend(array_struct_dense_vector)
         elif (

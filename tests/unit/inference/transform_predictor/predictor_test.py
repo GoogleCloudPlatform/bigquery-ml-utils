@@ -455,6 +455,48 @@ class PredictorTest(absltest.TestCase):
         ),
     )
 
+  def test_single_string_output_decoded_to_str(self):
+    class _FakeSignature:
+
+      def __init__(self, values):
+        self.structured_input_signature = (
+            (),
+            {'x': tf.TensorSpec(shape=(None,), dtype=tf.string)},
+        )
+        self._values = values
+
+      def __call__(self, **kwargs):
+        del kwargs
+        return {'out': tf.constant(self._values, dtype=tf.string)}
+
+    class _FakeSavedModel:
+
+      def __init__(self, values):
+        self.signatures = {'serving_default': _FakeSignature(values)}
+
+    transform_only = transform_predictor.Predictor(
+        _FakeSavedModel(['a', 'café', '東京'])
+    )
+    transform_result = transform_only.predict(
+        [{'x': 'a'}, {'x': 'café'}, {'x': '東京'}]
+    )
+    self.assertEqual(transform_result, ['a', 'café', '東京'])
+    self.assertTrue(all(isinstance(item, str) for item in transform_result))
+
+    nested_transform = transform_predictor.Predictor(
+        _FakeSavedModel([['café', 'b'], ['東京', 'd']])
+    )
+    nested_result = nested_transform.predict([{'x': 'a'}, {'x': 'b'}])
+    self.assertEqual(nested_result, [['café', 'b'], ['東京', 'd']])
+
+    with_tf_model = transform_predictor.Predictor(
+        _FakeSavedModel(['a', 'b']),
+        model_tensorflow=_FakeSavedModel(['p1', 'naïve']),
+    )
+    tf_result = with_tf_model.predict([{'x': 'a'}, {'x': 'b'}])
+    self.assertEqual(tf_result, ['p1', 'naïve'])
+    self.assertTrue(all(isinstance(item, str) for item in tf_result))
+
 
 if __name__ == '__main__':
   absltest.main()

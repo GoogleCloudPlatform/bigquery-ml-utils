@@ -15,7 +15,7 @@
 """Module to load python op libraries."""
 
 import os
-from distutils.sysconfig import get_python_lib
+import sysconfig
 
 from tensorflow.python.framework import load_library
 from tensorflow.python.platform import resource_loader
@@ -40,8 +40,10 @@ def load_module(name):
   try:
     path = resource_loader.get_path_to_datafile(name)
     return load_library.load_op_library(path)
-  except:
+  except Exception:
     path = os.path.join(
-        get_python_lib(), "bigquery_ml_utils/tensorflow_ops", name
+        sysconfig.get_paths()["platlib"],
+        "bigquery_ml_utils/tensorflow_ops",
+        name,
     )
     return load_library.load_op_library(path)

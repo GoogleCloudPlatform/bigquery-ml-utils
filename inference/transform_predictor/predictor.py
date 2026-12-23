@@ -28,6 +28,15 @@ gen_time_ops = load_module("_time_ops.so")
 gen_timestamp_ops = load_module("_timestamp_ops.so")
 
 
+def _decode_utf8_bytes(value: Any) -> Any:
+  """Recursively decodes UTF-8 bytes inside nested lists to str."""
+  if isinstance(value, bytes):
+    return value.decode('utf-8')
+  if isinstance(value, list):
+    return [_decode_utf8_bytes(item) for item in value]
+  return value
+
+
 class Predictor:
   """Class to feed input data into BQML model trained with TRANSFORM.
 
@@ -50,8 +59,6 @@ class Predictor:
     self._transform_savedmodel = transform_savedmodel
     self._model_tensorflow = model_tensorflow
     self._model_xgboost = model_xgboost
-    # Number of input in the Predict call.
-    self._num_input = 0
 
   def _get_transform_result(self, raw_input):
     """Gets the TRANSFORM result from the raw input data.
@@ -76,11 +83,12 @@ class Predictor:
       transform_input[key] = tf.constant(value, input_signature[key].dtype)
     return infer(**transform_input)
 
-  def _convert_transform_result(self, transform_result):
+  def _convert_transform_result(self, transform_result, num_input):
     """Converts the TRANSFORM result to a list.
 
     Args:
       transform_result: TRANSFORM result from the raw input.
+      num_input: Number of input instances in the Predict call.
 
     Returns:
       TRANSFORM results in a list. Each element in the list is the
@@ -88,10 +96,12 @@ class Predictor:
     """
     if len(transform_result) == 1:
       for value in transform_result.values():
+        if value.dtype == tf.string:
+          return _decode_utf8_bytes(value.numpy().tolist())
         return value.numpy().tolist()
 
     # Initialize the output as a list of dict.
-    output = [{} for _ in range(self._num_input)]
+    output = [{} for _ in range(num_input)]
 
     # Convert the transform_result in batch representation to a list, in which
     # each element is the transform result of each raw input instance.
@@ -108,11 +118,12 @@ class Predictor:
           output[i][key] = value
     return output
 
-  def _get_tf_model_result(self, transform_result):
+  def _get_tf_model_result(self, transform_result, num_input):
     """Gets the model result from the TRANSFORM result for tensorflow models.
 
     Args:
       transform_result: TRANSFORM result from the raw input.
+      num_input: Number of input instances in the Predict call.
 
     Returns:
       Model prediction results in a list. Each element in the list is the
@@ -139,10 +150,12 @@ class Predictor:
     if len(inference_result) == 1:
       for value in inference_result.values():
         # TODO(b/253233131): Support array<struct> as the output.
+        if value.dtype == tf.string:
+          return _decode_utf8_bytes(value.numpy().tolist())
         return value.numpy().tolist()
 
     # Initialize the output as a list of dict.
-    output = [{} for i in range(self._num_input)]
+    output = [{} for i in range(num_input)]
 
     # Convert the inference_result in batch representation to a list, in which
     # each element is the prediction result of each raw input instance.
@@ -163,17 +176,18 @@ class Predictor:
           output[i][key] = value
     return output
 
-  def _get_xgboost_model_result(self, transform_result):
+  def _get_xgboost_model_result(self, transform_result, num_input):
     """Gets the model result from the TRANSFORM result for xgboost models.
 
     Args:
       transform_result: TRANSFORM result from the raw input.
+      num_input: Number of input instances in the Predict call.
 
     Returns:
       Model prediction results in a list. Each element in the list is the
       prediction result of each raw input instance.
     """
-    xgb_model_input = [{} for i in range(self._num_input)]
+    xgb_model_input = [{} for i in range(num_input)]
 
     # Convert the transform_result in batch representation to a list, in which
     # each element is the prediction result of each raw input instance.
@@ -194,21 +208,22 @@ class Predictor:
           xgb_model_input[i][key] = value
     return self._model_xgboost.predict(xgb_model_input)
 
-  def _get_model_result(self, transform_result):
+  def _get_model_result(self, transform_result, num_input):
     """Gets the model result from the TRANSFORM result.
 
     Args:
       transform_result: TRANSFORM result from the raw input.
+      num_input: Number of input instances in the Predict call.
 
     Returns:
       Model prediction results in a list. Each element in the list is the
       prediction result of each raw input instance.
     """
     if self._model_tensorflow is not None:
-      return self._get_tf_model_result(transform_result)
+      return self._get_tf_model_result(transform_result, num_input)
     if self._model_xgboost is not None:
-      return self._get_xgboost_model_result(transform_result)
-    return self._convert_transform_result(transform_result)
+      return self._get_xgboost_model_result(transform_result, num_input)
+    return self._convert_transform_result(transform_result, num_input)
 
   def predict(self, raw_input, **kwargs):
     """Performs prediction.
@@ -222,8 +237,9 @@ class Predictor:
       A dict containing the prediction results.
     """
     del kwargs
-    self._num_input = len(raw_input)
-    return self._get_model_result(self._get_transform_result(raw_input))
+    return self._get_model_result(
+        self._get_transform_result(raw_input), len(raw_input)
+    )
 
   @classmethod
   def from_path(cls, model_dir):
