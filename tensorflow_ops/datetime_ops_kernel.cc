@@ -219,6 +219,9 @@ class DatetimeFromTimestamp : public OpKernel {
 
     // Grab the time_zone tensor.
     const Tensor& timezone_tensor = context->input(1);
+    OP_REQUIRES(context, timezone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input timezone_tensor must not be empty."));
     absl::string_view timezone_str = timezone_tensor.flat<tstring>()(0);
     // Parse and validate the timezone.
     absl::TimeZone timezone;
@@ -268,9 +271,16 @@ class CastToDatetimeFromString : public OpKernel {
     auto datetime_string = datetime_string_tensor.flat<tstring>();
     // Grab the format tensor
     const Tensor& format_tensor = context->input(1);
+    OP_REQUIRES(context, format_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input format_tensor must not be empty."));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the with_format tensor
     const Tensor& with_format_tensor = context->input(2);
+    OP_REQUIRES(
+        context, with_format_tensor.NumElements() > 0,
+        InvalidArgument("Errors in ", name(),
+                        ": Input with_format_tensor must not be empty."));
     bool with_format = with_format_tensor.flat<bool>()(0);
 
     // Create an output tensor with the shape of the time tensor
@@ -326,6 +336,9 @@ class DatetimeAdd : public OpKernel {
 
     // Grab the part tensor.
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     absl::string_view part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -388,6 +401,9 @@ class DatetimeDiff : public OpKernel {
 
     // Grab the part tensor.
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     absl::string_view part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -452,6 +468,9 @@ class DatetimeSub : public OpKernel {
 
     // Grab the part tensor.
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     absl::string_view part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -510,6 +529,9 @@ class DatetimeTrunc : public OpKernel {
 
     // Grab the part tensor.
     const Tensor& part_tensor = context->input(1);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     absl::string_view part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -566,6 +588,9 @@ class ExtractFromDatetime : public OpKernel {
 
     // Grab the part tensor.
     const Tensor& part_tensor = context->input(1);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -704,6 +729,9 @@ class LastDayFromDatetime : public OpKernel {
 
     // Grab the part tensor.
     const Tensor& part_tensor = context->input(1);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -760,6 +788,9 @@ class FormatDatetime : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format string tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(context, format_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input format_tensor must not be empty."));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the datetime tensor
     const Tensor& datetime_tensor = context->input(1);
@@ -804,6 +835,10 @@ class ParseDatetime : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format_string tensor.
     const Tensor& format_string_tensor = context->input(0);
+    OP_REQUIRES(
+        context, format_string_tensor.NumElements() > 0,
+        InvalidArgument("Errors in ", name(),
+                        ": Input format_string_tensor must not be empty."));
     absl::string_view format_string = format_string_tensor.flat<tstring>()(0);
 
     // Grab the datetime_string tensor.
@@ -848,6 +883,10 @@ class SafeParseDatetime : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format_string tensor.
     const Tensor& format_string_tensor = context->input(0);
+    OP_REQUIRES(
+        context, format_string_tensor.NumElements() > 0,
+        InvalidArgument("Errors in ", name(),
+                        ": Input format_string_tensor must not be empty."));
     absl::string_view format_string = format_string_tensor.flat<tstring>()(0);
 
     // Grab the datetime_string tensor.

@@ -63,6 +63,9 @@ class ExtractFromTimestamp : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the part tensor
     const Tensor& part_tensor = context->input(0);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = absl::AsciiStrToLower(part_tensor.flat<tstring>()(0));
     static auto* supported_parts =
         new absl::flat_hash_set<functions::DateTimestampPart>(
@@ -84,6 +87,9 @@ class ExtractFromTimestamp : public OpKernel {
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(2);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
     absl::TimeZone tz;
     OP_REQUIRES_OK(
@@ -128,6 +134,9 @@ class StringFromTimestamp : public OpKernel {
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(1);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
 
     // Create an output tensor with the shape of the timestamp tensor
@@ -174,9 +183,16 @@ class TimestampFromString : public OpKernel {
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(1);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
     // Grab the allow_tz_in_str tensor
     const Tensor& allow_tz_in_str_tensor = context->input(2);
+    OP_REQUIRES(
+        context, allow_tz_in_str_tensor.NumElements() > 0,
+        InvalidArgument("Errors in ", name(),
+                        ": Input allow_tz_in_str_tensor must not be empty."));
     bool allow_tz_in_str = allow_tz_in_str_tensor.flat<bool>()(0);
 
     // Create an output tensor with the shape of the timestamp tensor
@@ -222,6 +238,9 @@ class TimestampFromDate : public OpKernel {
     auto date = date_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(1);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
 
     // Create an output tensor with the shape of the date tensor
@@ -269,6 +288,9 @@ class TimestampFromDatetime : public OpKernel {
     auto datetime = date_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(1);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
 
     // Create an output tensor with the shape of the datetime tensor
@@ -326,6 +348,9 @@ class TimestampAdd : public OpKernel {
             name(), timestamp.size(), interval_int.size())));
     // Grab the part tensor
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -393,6 +418,9 @@ class TimestampSub : public OpKernel {
             name(), timestamp.size(), interval_int.size())));
     // Grab the part tensor
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -462,6 +490,9 @@ class TimestampDiff : public OpKernel {
                     "Timestamps in TimestampDiff must have the same length."));
     // Grab the part tensor
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -512,6 +543,9 @@ class TimestampTrunc : public OpKernel {
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the part tensor
     const Tensor& part_tensor = context->input(1);
+    OP_REQUIRES(context, part_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input part_tensor must not be empty."));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -527,6 +561,9 @@ class TimestampTrunc : public OpKernel {
                                 part, name(), &part_enum, *supported_parts));
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(2);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
     absl::TimeZone tz;
     OP_REQUIRES_OK(
@@ -569,12 +606,18 @@ class FormatTimestamp : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format string tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(context, format_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input format_tensor must not be empty."));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the timestamp tensor
     const Tensor& timestamp_tensor = context->input(1);
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(2);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
     absl::TimeZone tz;
     OP_REQUIRES_OK(
@@ -618,12 +661,18 @@ class ParseTimestamp : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format string tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(context, format_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input format_tensor must not be empty."));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the timestamp tensor
     const Tensor& timestamp_tensor = context->input(1);
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(2);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
     absl::TimeZone tz;
     OP_REQUIRES_OK(
@@ -663,12 +712,18 @@ class SafeParseTimestamp : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format string tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(context, format_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input format_tensor must not be empty."));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the timestamp tensor
     const Tensor& timestamp_tensor = context->input(1);
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time_zone tensor
     const Tensor& time_zone_tensor = context->input(2);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument("Errors in ", name(),
+                                ": Input time_zone_tensor must not be empty."));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
     absl::TimeZone tz;
 

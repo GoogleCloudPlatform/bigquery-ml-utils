@@ -106,6 +106,10 @@ class TimeFromTimestamp : public OpKernel {
     auto timestamp = timestamp_tensor.flat<tstring>();
     // Grab the time zone tensor
     const Tensor& time_zone_tensor = context->input(1);
+    OP_REQUIRES(context, time_zone_tensor.NumElements() > 0,
+                InvalidArgument(absl::Substitute(
+                    "Errors in $0: Input time_zone_tensor must not be empty.",
+                    name())));
     std::string time_zone = time_zone_tensor.flat<tstring>()(0);
 
     // Create an output tensor with the shape of the time tensor
@@ -190,9 +194,17 @@ class CastToTimeFromString : public OpKernel {
     auto time_string = time_string_tensor.flat<tstring>();
     // Grab the format tensor
     const Tensor& format_tensor = context->input(1);
+    OP_REQUIRES(
+        context, format_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input format_tensor must not be empty.", name())));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the with_format tensor
     const Tensor& with_format_tensor = context->input(2);
+    OP_REQUIRES(context, with_format_tensor.NumElements() > 0,
+                InvalidArgument(absl::Substitute(
+                    "Errors in $0: Input with_format_tensor must not be empty.",
+                    name())));
     bool with_format = with_format_tensor.flat<bool>()(0);
 
     // Create an output tensor with the shape of the time tensor
@@ -254,6 +266,10 @@ class TimeAdd : public OpKernel {
                     name(), time.size(), interval_int.size())));
     // Grab the part tensor
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(
+        context, part_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input part_tensor must not be empty.", name())));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -309,6 +325,10 @@ class TimeSub : public OpKernel {
                     name(), time.size(), interval_int.size())));
     // Grab the part tensor
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(
+        context, part_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input part_tensor must not be empty.", name())));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -366,6 +386,10 @@ class TimeDiff : public OpKernel {
                     name(), time_a.size(), time_b.size())));
     // Grab the part tensor
     const Tensor& part_tensor = context->input(2);
+    OP_REQUIRES(
+        context, part_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input part_tensor must not be empty.", name())));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -412,6 +436,10 @@ class TimeTrunc : public OpKernel {
     auto time = time_tensor.flat<tstring>();
     // Grab the part tensor
     const Tensor& part_tensor = context->input(1);
+    OP_REQUIRES(
+        context, part_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input part_tensor must not be empty.", name())));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -460,6 +488,10 @@ class ExtractFromTime : public OpKernel {
     auto time = time_tensor.flat<tstring>();
     // Grab the part tensor
     const Tensor& part_tensor = context->input(1);
+    OP_REQUIRES(
+        context, part_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input part_tensor must not be empty.", name())));
     std::string part = part_tensor.flat<tstring>()(0);
     functions::DateTimestampPart part_enum;
     static auto* supported_parts =
@@ -501,6 +533,10 @@ class ParseTime : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(
+        context, format_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input format_tensor must not be empty.", name())));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the time tensor
     const Tensor& time_string_tensor = context->input(1);
@@ -539,6 +575,10 @@ class SafeParseTime : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(
+        context, format_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input format_tensor must not be empty.", name())));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the time tensor
     const Tensor& time_string_tensor = context->input(1);
@@ -583,6 +623,10 @@ class FormatTime : public OpKernel {
   void Compute(OpKernelContext* context) override {
     // Grab the format tensor
     const Tensor& format_tensor = context->input(0);
+    OP_REQUIRES(
+        context, format_tensor.NumElements() > 0,
+        InvalidArgument(absl::Substitute(
+            "Errors in $0: Input format_tensor must not be empty.", name())));
     std::string format = format_tensor.flat<tstring>()(0);
     // Grab the time tensor
     const Tensor& time_string_tensor = context->input(1);
