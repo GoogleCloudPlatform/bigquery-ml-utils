@@ -15,6 +15,7 @@
  */
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -36,6 +37,7 @@
 #include "tensorflow/core/framework/op_requires.h"
 #include "tensorflow/core/framework/tensor.h"
 #include "tensorflow/core/framework/types.h"
+#include "tensorflow/core/platform/errors.h"
 #include "tensorflow/core/platform/tstring.h"
 
 using ::tensorflow::DEVICE_CPU;
@@ -424,6 +426,10 @@ class DateSub : public OpKernel {
       OP_REQUIRES_OK(context, ParseInputDate(date(i), name(), &date_in));
 
       // Sub interval.
+      OP_REQUIRES(context,
+                  interval_int(i) != std::numeric_limits<int64_t>::min(),
+                  tensorflow::errors::OutOfRange(
+                      "Error in DateSub: interval overflow for INT64_MIN."));
       int32_t date_out;
       OP_REQUIRES_OK(
           context,

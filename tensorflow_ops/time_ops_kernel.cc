@@ -332,8 +332,10 @@ class TimeSub : public OpKernel {
 
       // Extract time from datetime.
       TimeValue out_time;
-      OP_REQUIRES_OK(context, TimeAddOperator(time_value, -interval_int(i),
-                                              part_enum, name(), &out_time));
+      OP_REQUIRES_OK(
+          context,
+          ToTslStatus(name(), functions::SubTime(time_value, part_enum,
+                                                 interval_int(i), &out_time)));
 
       // Format time to string.
       std::string out;

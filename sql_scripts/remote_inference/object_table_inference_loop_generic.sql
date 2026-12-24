@@ -14,7 +14,7 @@ DECLARE ml_function DEFAULT FORMAT("""
   SELECT * FROM /* ml function name */(
   MODEL `%s`,
   TABLE `%s`,
-  /* ml function options */""",
+  /* ml function options */)""",
   ml_model, obj_table);
 -- Name of the status column as output by the above ML operation
 DECLARE ml_status_col_name DEFAULT /* status column name */;
@@ -42,8 +42,9 @@ BEGIN
   EXECUTE IMMEDIATE FORMAT("""
     CREATE TABLE IF NOT EXISTS `%s`
     AS %s
+    WHERE %s
     LIMIT 10""",
-    target_table, ml_function);
+    target_table, ml_function, accept_filter);
 
   -- Forms the field assignment statement based on the target table column.
   -- It will be used for the subsequence MERGE operations
@@ -75,7 +76,7 @@ BEGIN
     -- identifier, which can be a variable or value. These identifiers function similarly
     -- to query parameters. Identifiers are bound to placeholders marked as "?".
     EXECUTE IMMEDIATE FORMAT("""
-      MERGE %s T
+      MERGE `%s` T
       USING (%s WHERE %s IN UNNEST(?) AND %s) S
       ON S.%s = T.%s
       WHEN NOT MATCHED THEN INSERT ROW

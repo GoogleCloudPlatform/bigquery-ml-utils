@@ -77,7 +77,7 @@ REPEAT
              FROM %s (MODEL `%s`,
                      (SELECT *
                       FROM (%s) AS S
-                      WHERE NOT EXISTS (SELECT * FROM %s AS T WHERE %s) LIMIT %d), %s)
+                      WHERE NOT EXISTS (SELECT * FROM `%s` AS T WHERE %s) LIMIT %d), %s)
              WHERE %s) S
       ON %s
       WHEN NOT MATCHED THEN INSERT ROW

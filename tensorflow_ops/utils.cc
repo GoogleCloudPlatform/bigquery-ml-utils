@@ -17,6 +17,7 @@
 #include "tensorflow_ops/utils.h"
 
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "absl/container/flat_hash_set.h"
@@ -138,9 +139,18 @@ namespace bigquery_ml_utils {
 absl::StatusOr<IntervalValue> GetIntervalValue(
     int64_t diff, functions::DateTimestampPart part_enum) {
   switch (part_enum) {
-    case functions::MILLISECOND:
+    case functions::MILLISECOND: {
+      if (diff > std::numeric_limits<int64_t>::max() /
+                     IntervalValue::kMicrosInMilli ||
+          diff < std::numeric_limits<int64_t>::min() /
+                     IntervalValue::kMicrosInMilli) {
+        return absl::OutOfRangeError(
+            "Interval value overflow when converting milliseconds to "
+            "microseconds.");
+      }
       diff = IntervalValue::kMicrosInMilli * diff;
       return IntervalValue::FromMicros(diff);
+    }
     case functions::MICROSECOND:
       return IntervalValue::FromMicros(diff);
     default:

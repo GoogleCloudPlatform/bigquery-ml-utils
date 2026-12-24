@@ -71,6 +71,15 @@ class TimeSubTest(tf.test.TestCase):
     ):
       self.evaluate(time_ops.time_sub(time, interval, 'HOUR'))
 
+  def test_time_sub_int64_min(self):
+    time = tf.constant(['07:30:00.000000'])
+    interval = tf.constant([tf.int64.min], dtype=tf.int64)
+    # 2^63 mod 24 == 8, so subtracting INT64_MIN hours adds 8 hours.
+    self.assertAllEqual(
+        time_ops.time_sub(time, interval, 'HOUR'),
+        tf.constant(['15:30:00']),
+    )
+
 
 if __name__ == '__main__':
   tf.test.main()
